@@ -13,18 +13,19 @@ from .query_rewrite import rewrite_query
 from .tools import TOOLS, TOOL_ROUTER
 
 
-def _chat_with_tools(client, deployment_name, base_messages, session_id: str):
+def _chat_with_tools(client, deployment_name, convo, session_id: str, sources_formatted: str = ""):
     """
     Minimal tool-calling loop:
       1) Ask model with tools advertised.
       2) If tool_calls present -> run tools -> append tool results -> ask model again.
     Returns: (assistant_message, image_urls_list)
     """
-    working = list(base_messages)
+    convo = list(convo)
+
 
     first = client.chat.completions.create(
         model=deployment_name,
-        messages=working,
+        messages=convo,
         tools=TOOLS,
         tool_choice="auto",
         temperature=0.2,
@@ -32,6 +33,8 @@ def _chat_with_tools(client, deployment_name, base_messages, session_id: str):
         top_p=1.0,
     )
     msg = first.choices[0].message
+   
+
     tool_calls = getattr(msg, "tool_calls", None)
 
     if not tool_calls:
@@ -53,10 +56,11 @@ def _chat_with_tools(client, deployment_name, base_messages, session_id: str):
             for tc in tool_calls
         ],
     }
-    working.append(assistant_with_tools)
+    convo.append(assistant_with_tools)
+  
 
+    # Executing tools
     image_urls = []
-    # Execute tools and append their results
     for tc in tool_calls:
         name = tc.function.name
         try:
@@ -68,7 +72,16 @@ def _chat_with_tools(client, deployment_name, base_messages, session_id: str):
             result = {"error": f"tool {name} not allowed"}
         else:
             try:
-                result = TOOL_ROUTER[name](session_id=session_id, **args)
+                # Inject sources_formatted ONLY for the image tool (other tools if present get normal args)
+                if name == "tool_generate_image":
+                    result = TOOL_ROUTER[name](
+                        session_id=session_id,
+                        prompt=args.get("prompt", ""),
+                        size=args.get("size", "1024x1024"),
+                        sources=sources_formatted,            
+                    )
+                else:
+                    result = TOOL_ROUTER[name](session_id=session_id, **args)
             except Exception as e:
                 logging.exception("Tool execution error")
                 result = {"error": str(e)}
@@ -80,7 +93,7 @@ def _chat_with_tools(client, deployment_name, base_messages, session_id: str):
         except Exception:
             pass
 
-        working.append({
+        convo.append({
             "role": "tool",
             "tool_call_id": tc.id,
             "name": name,
@@ -89,7 +102,7 @@ def _chat_with_tools(client, deployment_name, base_messages, session_id: str):
 
     second = client.chat.completions.create(
         model=deployment_name,
-        messages=working,
+        messages=convo,
         temperature=0.2,
         max_tokens=700,
         top_p=1.0,
@@ -131,8 +144,15 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
                 json.dumps({"history": history, "session_id": session_id}),
                 status_code=200, mimetype="application/json"
             )
+        
+        if cmd == "list_sessions":
+            sessions = session.list_all_sessions()
+            return func.HttpResponse(
+                   json.dumps({"sessions": sessions}),
+                   status_code=200,
+                   mimetype="application/json")
 
-        # System policy (kept concise; includes tool usage guidance)
+        # System Prompt
         system_prompt = (
     "You are a storytelling assistant specialized in retrieving and narrating stories "
     "from the knowledge base. Always base your answers strictly on the provided Sources "
@@ -143,21 +163,20 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     "'I can only answer questions related to the stories in the knowledge base.' "
     "If the user asks for an image, only generate it if the image request is directly related "
     "to the knowledge base content (e.g., a character, place, or event mentioned in the stories). "
-    "When generating such an image request, expand the query into a detailed visual description "
-    "that can be passed to the image generation function. "
+    "When you need to generate an image, call the tool tool_generate_image and pass the user’s original request text as the prompt. Do NOT pre-expand; the server will expand and gate it against the knowledge base."
     "If the user asks for an image unrelated to the knowledge base, reply exactly with: "
     "'I can only generate images related to the stories in the knowledge base.'"
     "If the user asks for an image and the request is related to the knowledge base, you MUST call the tool 'tool_generate_image'. Do not answer with text alone."
         )
 
-        # Build conversation with session memory
+        # Build conversation 
         conversation = [{"role": "system", "content": system_prompt}]
         if session.messages:
             conversation += session.messages
 
         client, deployment_name = init_openai_client()
 
-        # Query rewrite (robust fallback)
+        # Query rewrite 
         try:
             search_query = rewrite_query(client, deployment_name, conversation, user_input)
         except Exception:
@@ -172,7 +191,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
         conversation_with_retrieved_sources = copy.deepcopy(conversation)
         conversation_with_retrieved_sources.append(grounded_user_msg)
 
-        # Housekeeping for storage conversation
+        
         conversation = summarize(conversation, client, deployment_name)
         conversation = trim_conversation_by_tokens(
             conversation=conversation,
@@ -181,10 +200,10 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
             safety_margin=500,
         )
 
-        # Tool vs no-tool path
+        
         if allow_image_tool:
             assistant_msg, image_urls = _chat_with_tools(
-                client, deployment_name, conversation_with_retrieved_sources, session_id
+                client, deployment_name, conversation_with_retrieved_sources, session_id,sources_formatted=sources_formatted,
             )
             reply = (assistant_msg.content or "").strip()
         else:

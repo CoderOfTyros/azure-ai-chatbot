@@ -1,12 +1,10 @@
 import time
 from typing import Dict, Any, Optional
 import os, requests, logging
-# Reuse your existing components
 from .openai_client import init_openai_client
 from .retrieval import search_top_k_hybrid, format_sources_for_prompt
 from .prompts import make_grounded_user_message
 from .query_rewrite import rewrite_query
-from .utils import summarize, trim_conversation_by_tokens
 
 
 
@@ -48,37 +46,45 @@ _IMAGE_POLICY = (
     "Do not add disclaimers or extra text."
 )
 
-def _expand_prompt_via_kb(user_prompt: str) -> Optional[str]:
-    """Return a KB-grounded visual description or None if unrelated."""
-    client, deployment = init_openai_client()
-    convo = [{"role": "system", "content": _IMAGE_POLICY}]
+def _expand_prompt_via_kb(user_prompt: str, sources: Optional[str] = None) -> Optional[str]:
+    """
+    Return a KB-grounded visual description or None if unrelated.
+    Fast path: if `sources` are provided (server-injected), skip rewrite/search and use them directly.
+    Fallback: perform rewrite/search/grounding locally to stay self-contained.
+    """
+    client, model = init_openai_client()
 
-    # Rewrite -> retrieve -> grounded user msg
-    try:
-        q = rewrite_query(client, deployment, convo, user_prompt)
-    except Exception:
-        q = user_prompt
+    # reuse server RAG sources if provided
+    if sources:
+        grounded = make_grounded_user_message(user_prompt, sources)
+        messages = [
+            {"role": "system", "content": _IMAGE_POLICY},
+            grounded,
+        ]
+    else:
+        
+        try:
+            q = rewrite_query(client, model, [{"role": "system", "content": _IMAGE_POLICY}], user_prompt)
+        except Exception:
+            q = user_prompt
 
-    hits = search_top_k_hybrid(q, k=5)
-    if not hits:
-        return None
+        hits = search_top_k_hybrid(q, k=3)
+        if not hits:
+            return None
 
-    sources = format_sources_for_prompt(hits)
-    grounded = make_grounded_user_message(user_prompt, sources)
+        src = format_sources_for_prompt(hits)
+        grounded = make_grounded_user_message(user_prompt, src)
+        messages = [
+            {"role": "system", "content": _IMAGE_POLICY},
+             grounded,
+        ]
 
-    convo.append({"role": "user", "content": user_prompt})
-    convo2 = list(convo) + [grounded]
-
-    # housekeeping
-    convo2 = summarize(convo2, client, deployment)
-    convo2 = trim_conversation_by_tokens(convo2, max_tokens=8192, model=deployment, safety_margin=500)
-
-    # ask for final visual description
+    # get visual description
     resp = client.chat.completions.create(
-        model=deployment,
-        messages=convo2,
+        model=model,
+        messages=messages,
         temperature=0.2,
-        max_tokens=700,
+        max_tokens=300,
         top_p=1.0,
     )
     desc = (resp.choices[0].message.content or "").strip()
@@ -86,6 +92,7 @@ def _expand_prompt_via_kb(user_prompt: str) -> Optional[str]:
     if not desc or refusal in desc:
         return None
     return desc
+
 
 
 def _normalize_image_result(result: Any, prompt: str, size: str, expanded: Optional[str]) -> Dict[str, Any]:
@@ -108,19 +115,22 @@ def _normalize_image_result(result: Any, prompt: str, size: str, expanded: Optio
 def tool_generate_image(
     prompt: str,
     size: str = "1024x1024",
-    session_id: Optional[str] = None,  # not used here but kept for API symmetry
+    session_id: Optional[str] = None,
+    *,
+    sources: Optional[str] = None,   
 ) -> Dict[str, Any]:
     """
     In-process image generation:
-      - KB-check + visual description via chat
-      - DALLE generation via your existing helper
+      - If `sources` provided: KB-check + visual description using those sources (no extra RAG).
+      - Else: perform a small local RAG to gate/expand.
+      - Then call DALLE and normalize the result.
     """
-    # 1) KB gate + expansion
-    expanded = _expand_prompt_via_kb(prompt)
+    
+    expanded = _expand_prompt_via_kb(prompt, sources=sources)
     if expanded is None:
         return {"error": "I can only generate images related to the stories in the knowledge base."}
 
-    # 2) Call DALLE with light backoff around your helper (covers transient 429s)
+    # to counter 429's errors (too many requests)
     last_err = None
     for attempt in range(4):
         try:
@@ -128,14 +138,13 @@ def tool_generate_image(
             return _normalize_image_result(result, prompt, size, expanded)
         except Exception as e:
             last_err = e
-            # small exponential backoff
             time.sleep(1.0 * (2 ** attempt))
 
     logging.exception("Image generation failed after retries", exc_info=last_err)
     return {"error": f"image generation failed: {last_err}", "prompt": prompt, "size": size}
 
 
-# ---- Tool schema advertised to the model ----
+# Tool schema advertised to the model 
 TOOLS = [
     {
         "type": "function",
@@ -158,7 +167,7 @@ TOOLS = [
     },
 ]
 
-# Strict allowlist
+
 TOOL_ROUTER = {
     "tool_generate_image": tool_generate_image,
 }
