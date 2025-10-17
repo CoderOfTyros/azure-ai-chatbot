@@ -40,7 +40,7 @@ def _chat_with_tools(client, deployment_name, convo, session_id: str, sources_fo
     if not tool_calls:
         return msg, []
 
-    # Append the assistant message EXACTLY with tool_calls
+    # Append the assistant message with tool_calls
     assistant_with_tools = {
         "role": "assistant",
         "content": msg.content or None,

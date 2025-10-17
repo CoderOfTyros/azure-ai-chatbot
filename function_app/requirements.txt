@@ -9,3 +9,4 @@ tiktoken
 azure-ai-documentintelligence==1.0.0b4
 azure-cognitiveservices-speech
 requests>=2.31.0
+azure-messaging-webpubsubservice
