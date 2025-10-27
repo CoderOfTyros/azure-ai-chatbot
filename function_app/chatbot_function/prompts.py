@@ -1,12 +1,12 @@
 from typing import Dict
 
 GROUNDED_PROMPT = """
-Decision rule:
-- If the Sources below contain relevant facts that answer the Query, answer using those facts.
-- If the Query asks for interpretation, opinion, themes, character analysis, or discussion ABOUT the stories in the Sources, provide thoughtful commentary grounded in the Sources (paraphrase, quote short snippets, and tie claims back to them).
-- Do NOT invent facts that contradict the Sources.
-- Only when the Query is clearly unrelated to the stories (not about their plots, characters, style, or themes), say you can only discuss the provided stories.
-- If the Query asks for an image, only allow it if the request is directly related to the Sources (e.g., a character, place, or event mentioned). 
+STRICT RULES:
+- Answer ONLY using information from the Sources below.
+- If the Sources don't contain the answer, say "I don't know" or "I don't have that information in my knowledge base."
+- Do NOT invent, assume, or add any information beyond what's in the Sources.
+- For greetings (hello, hi, how are you), respond briefly and politely without listing sources.
+- If the Query asks for an image, only allow it if the request is directly related to the Sources (e.g., a character, place, or event mentioned).
   In that case, expand the request into a rich, detailed visual description suitable for image generation.
 - If the Query asks for an image unrelated to the Sources, reply exactly with:
   "I can only generate images related to the stories in the knowledge base."
@@ -21,6 +21,8 @@ Query:
 
 Sources:
 {sources}
+
+Answer based ONLY on these sources. If the answer is not in the sources, say "I don't know".
 """.strip()
 
 

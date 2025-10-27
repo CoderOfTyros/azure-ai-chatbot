@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+websockets
+python-dotenv
+openai>=1.0.0
+azure-search-documents==11.6.0b5
+azure-core
+azure-cosmos

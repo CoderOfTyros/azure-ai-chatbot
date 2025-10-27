@@ -29,7 +29,7 @@ endpoint   = os.getenv("AZURE_SEARCH_ENDPOINT")
 admin_key  = os.getenv("AZURE_SEARCH_API_KEY")
 index_name = os.getenv("AZURE_SEARCH_INDEX")
 
-
+print("ENDPOINT:",endpoint)
 if not endpoint or not admin_key or not index_name:
     print("Missing environment variables. Check .env (ENDPOINT / ADMIN_KEY or API_KEY / INDEX_NAME or INDEX).")
     raise SystemExit(1)
@@ -68,6 +68,7 @@ vector_search = VectorSearch(
         )
     ],
     profiles=[
+        
         VectorSearchProfile(
             name="my-profile",
             algorithm_configuration_name="my-hnsw",  
